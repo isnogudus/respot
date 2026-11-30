@@ -132,10 +132,7 @@ func (m Model) homeRows() []row {
 	lib := m.library
 	var rows []row
 	if uri := m.contextURI(); uri != "" || m.currentURI() != "" {
-		label := "Now playing"
-		if name := m.contextName(); name != "" {
-			label += " · " + name
-		}
+		label := m.nowPlayingLabel()
 		open := &page{kind: pageTracks, title: "Now playing"}
 		if p := m.playingList(); p != nil {
 			open.sets = slices.Clone(p.sets)
@@ -371,6 +368,7 @@ func (m Model) enqueueSelected() (tea.Model, tea.Cmd) {
 	}
 	uri := r.uri
 	m.setNote("Queued: " + r.label)
+	m.noteQueued(m.pageName(), uri)
 	return m, m.action(func(ctx context.Context) error { return m.client.AddToQueue(ctx, uri) })
 }
 

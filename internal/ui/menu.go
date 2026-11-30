@@ -121,6 +121,7 @@ func (m Model) trackMenu(t trackRef) *menu {
 	}})
 	mn.items = append(mn.items, menuItem{icon: "+", label: "Add to queue", run: func(m Model) (Model, tea.Cmd) {
 		m.setNote("Queued: " + t.title)
+		m.noteQueued(m.pageName(), t.uri)
 		return m, m.action(func(ctx context.Context) error { return m.client.AddToQueue(ctx, t.uri) })
 	}})
 	if isTrackURI(t.uri) {

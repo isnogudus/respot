@@ -189,8 +189,8 @@ func (m Model) playerInfo(w int) []string {
 		artists += subtleStyle.Render(" · " + album)
 	}
 	from := ""
-	if name := m.contextName(); name != "" {
-		from = subtleStyle.Render("from " + name)
+	if s := m.playingFrom(); s != "" {
+		from = subtleStyle.Render(s)
 	}
 	return []string{m.titleWithHeart(), artists, from, m.progressLine(max(10, w-16)), m.controls()}
 }
@@ -278,9 +278,7 @@ func (m Model) renderBreadcrumb(w int) string {
 	for _, p := range m.stack {
 		title := p.title
 		if p.nowPlaying() {
-			if name := m.contextName(); name != "" {
-				title += " · " + name
-			}
+			title = m.nowPlayingLabel()
 		}
 		crumbs = append(crumbs, title)
 	}

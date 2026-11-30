@@ -63,6 +63,9 @@ Start
   from your library, after asking. Like in Spotify, a deleted playlist stays
   for its followers and can be restored.
 - **/** filters any page.
+- A track playing from your queue says so, and what plays on after it:
+  `from the queue (Discover Weekly), then Liked Songs`. Where it was queued
+  from shows for tracks queued in respot.
 - **S** searches Spotify: the best tracks, artists, albums and playlists
   first, each with a row listing all of them, which loads more as you
   scroll. Enter plays a track or a whole album or playlist, **→** opens one.

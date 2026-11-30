@@ -127,6 +127,12 @@ type Model struct {
 	mode  inputMode
 	input textinput.Model
 
+	// queue is the play order as the daemon last listed it.
+	queue            *api.Queue
+	queueUnavailable bool
+	// queueOrigins names where respot queued tracks from, by uri.
+	queueOrigins map[string]string
+
 	// searches are the results of the searches made, by query.
 	searches map[string]*searchState
 
@@ -265,7 +271,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.fetchStatus(), poll())
 
 	case EventMsg:
+		if msg.Type == "queue" {
+			return m, tea.Batch(m.fetchStatus(), m.fetchQueue())
+		}
 		return m, m.fetchStatus()
+
+	case queueMsg:
+		return m.applyQueue(msg)
 
 	case playListMsg:
 		return m.applyPlayList(msg)
@@ -306,7 +318,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmd := m.syncList()
 		m.followCursor(false)
-		return m, tea.Batch(cmd, m.fetchLiked(), m.fetchCovers(), retry)
+		return m, tea.Batch(cmd, m.fetchLiked(), m.fetchCovers(), retry, m.syncQueue())
 
 	case loginMsg:
 		if msg.err == nil && m.status == nil {
@@ -547,6 +559,7 @@ func (m Model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.action(func(ctx context.Context) error { return m.client.Play(ctx, uri, "") })
 		}
 		m.setNote("Queued: " + uri)
+		delete(m.queueOrigins, uri) // typed in, from nowhere to name
 		return m, m.action(func(ctx context.Context) error { return m.client.AddToQueue(ctx, uri) })
 	}
 	var cmd tea.Cmd

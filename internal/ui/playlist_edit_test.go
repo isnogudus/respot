@@ -26,6 +26,7 @@ type fakeDaemon struct {
 	createErr int  // status for /library/playlists/create, 0 for OK
 	playErr   int  // status for /player/play, 0 for OK
 	updateErr int  // status for /player/update_list, 0 for OK
+	queue     any  // answer to /player/queue
 }
 
 func (f *fakeDaemon) client(t *testing.T) *api.Client {
@@ -61,6 +62,8 @@ func (f *fakeDaemon) client(t *testing.T) *api.Client {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"uri": "spotify:playlist:new"})
+		case "/player/queue":
+			_ = json.NewEncoder(w).Encode(f.queue)
 		case "/player/update_list":
 			if f.updateErr != 0 {
 				w.WriteHeader(f.updateErr)

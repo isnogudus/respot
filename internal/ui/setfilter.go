@@ -118,6 +118,7 @@ func (m Model) openSetMenu() (tea.Model, tea.Cmd) {
 					return m, nil
 				}},
 				menuItem{icon: "»", label: fmt.Sprintf("Queue all %s", plural(len(uris), "tracks")), run: func(m Model) (Model, tea.Cmd) {
+					m.noteQueued(m.pageName(), uris...)
 					return m, m.queueAllCmd(uris)
 				}})
 		}
