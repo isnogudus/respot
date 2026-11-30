@@ -37,8 +37,11 @@ func (m *Model) syncList() tea.Cmd {
 		if m.listUsable(uri) {
 			continue
 		}
-		if m.lists[uri] == nil {
+		if ls := m.lists[uri]; ls == nil {
 			m.lists[uri] = &listState{}
+		} else if ls.ct != nil {
+			// Shown until the new listing is ready.
+			ls.stale, ls.stalls = true, 0
 		}
 		cmds = append(cmds, m.fetchList(uri))
 	}
@@ -63,7 +66,7 @@ func (m Model) applyList(msg listMsg) (tea.Model, tea.Cmd) {
 	default:
 		ls.ct, ls.err = msg.ct, msg.err
 		if msg.ct != nil && msg.ct.Ready {
-			ls.stale = false
+			ls.stale, ls.at = false, time.Now()
 		}
 	}
 	if !slices.Contains(m.watchedLists(), msg.uri) {

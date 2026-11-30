@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -196,5 +199,43 @@ func TestFilterNeedsATrackList(t *testing.T) {
 	m = update(m, key("F"))
 	if m.menu != nil || m.err == nil {
 		t.Fatalf("F on the start page must explain, not open a menu")
+	}
+}
+
+// A listing loaded long ago is loaded again when a page shows it, as Discover
+// Weekly renews itself every week; the old one shows until then.
+func TestAnOldListingLoadsAgain(t *testing.T) {
+	m := onLikedSongs(t, newTestModel(t))
+	liked := m.listURI()
+	m = press(m, "left")
+
+	nm, cmd := m.Update(key("right"))
+	m = nm.(Model)
+	if cmd != nil && m.lists[liked].stale {
+		t.Fatalf("a fresh listing must not load again")
+	}
+
+	m = press(m, "left")
+	m.lists[liked].at = time.Now().Add(-listTTL - time.Second)
+	nm, _ = m.Update(key("right"))
+	m = nm.(Model)
+	if !m.lists[liked].stale {
+		t.Fatalf("an old listing must load again")
+	}
+	if len(m.rows()) != 6 {
+		t.Fatalf("the old listing shows until the new one is ready, rows %d", len(m.rows()))
+	}
+	m = update(m, listMsg{uri: liked, ct: tracksOf(liked, 7, 8)})
+	if got := labels(m.rows()); len(got) != 2 || m.lists[liked].stale {
+		t.Fatalf("the new listing shows once ready, rows %q", got)
+	}
+}
+
+func TestReloadLoadsTheListingsAgain(t *testing.T) {
+	m := onLikedSongs(t, newTestModel(t))
+	nm, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	m = nm.(Model)
+	if cmd == nil || !m.lists[m.listURI()].stale {
+		t.Fatalf("ctrl+r must load the open listing again")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -88,7 +89,7 @@ func (m Model) pageLists() []string {
 // compared one just its uris.
 func (m Model) listUsable(uri string) bool {
 	ls := m.lists[uri]
-	if ls == nil || ls.ct == nil || ls.stale {
+	if ls == nil || ls.ct == nil || ls.stale || time.Since(ls.at) > listTTL {
 		return false
 	}
 	if uri == m.listURI() || (m.played != nil && uri == m.played.page.uri) {

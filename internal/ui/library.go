@@ -112,7 +112,12 @@ func (m *Model) retryFailedLibrary() tea.Cmd {
 
 func (m *Model) reloadLibrary() tea.Cmd {
 	m.setNote("Reloading library …")
-	return tea.Batch(m.fetchPlaylists(), m.fetchAlbums(), m.fetchArtists())
+	// Track listings load again too: the open ones now, the others when a
+	// page shows them next.
+	for _, ls := range m.lists {
+		ls.stale, ls.stalls = true, 0
+	}
+	return tea.Batch(m.fetchPlaylists(), m.fetchAlbums(), m.fetchArtists(), m.syncList())
 }
 
 // libraryErrText explains a failed library listing.

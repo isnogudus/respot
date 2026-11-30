@@ -70,7 +70,14 @@ type listState struct {
 	// stale is set when a write changed the context: the listing is shown
 	// until a new one is ready, and loaded again before it is shown next.
 	stale bool
+	// at is when the daemon last answered with the listing ready.
+	at time.Time
 }
+
+// listTTL is how long a loaded listing is shown without asking the daemon
+// again, as long as the daemon reuses one: a playlist changed elsewhere, or
+// renewed like Discover Weekly, shows once a page opens it after that.
+const listTTL = 5 * time.Minute
 
 // Model is the root UI model.
 type Model struct {
