@@ -63,6 +63,10 @@ Start
   from your library, after asking. Like in Spotify, a deleted playlist stays
   for its followers and can be restored.
 - **/** filters any page.
+- **S** searches Spotify: the best tracks, artists, albums and playlists
+  first, each with a row listing all of them, which loads more as you
+  scroll. Enter plays a track or a whole album or playlist, **→** opens one.
+  The daemon searches only with `search.enabled: true` in its config.
 - **F** filters a track list by a playlist: without the tracks in it, or only
   those also in it, as a page of its own — `Liked Songs › − Cool` lists your
   liked tracks that Cool lacks. Filters chain, **←** takes one back, and **F**
@@ -88,6 +92,7 @@ and it hides by itself in windows smaller than 60 × 20.
 | `←` / `h`          | back                                           |
 | `enter`            | play the row                                   |
 | `/`                | filter the page; `enter` keeps it, `esc` clears it |
+| `S`                | search Spotify                                 |
 | `m`                | start page                                     |
 | `c`                | now playing, on the playing track (and follow it again) |
 | `space`            | play / pause                                   |
@@ -132,6 +137,7 @@ Some features need daemon endpoints that newer go-librespot releases added:
 | Albums and Artists pages | `/library/albums`, `/library/artists` | 0.10.6 ([#405](https://github.com/devgianlu/go-librespot/pull/405)) |
 | Creating and deleting playlists | `/library/playlists/create`, `/library/playlists/remove` | `master` ([#450](https://github.com/devgianlu/go-librespot/pull/450)), not released yet |
 | Playing a filtered list with Enter | `/player/play` with `uris`, `/player/update_list` | pull request [#454](https://github.com/devgianlu/go-librespot/pull/454), not merged yet |
+| Search, `S` | `/search/*`, with `search.enabled: true` in the daemon's config | `master` ([#442](https://github.com/devgianlu/go-librespot/pull/442)), not released yet |
 
 Prefer 0.10.7 or newer. Before it, respot cannot find the playing track in
 its list when Spotify plays it under another uri, as it does for tracks

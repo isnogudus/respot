@@ -20,6 +20,7 @@ const (
 	pageAlbums
 	pageArtists
 	pageTracks
+	pageSearch
 )
 
 // page is one level of the browsing stack.
@@ -36,6 +37,10 @@ type page struct {
 	filter         string
 	// sets narrow a track page by other listings, applied in order.
 	sets []setOp
+
+	// query is what a search page searched for, search what it lists.
+	query  string
+	search searchKind
 }
 
 // nowPlaying reports whether the page lists whatever plays now.
@@ -97,6 +102,8 @@ func (m Model) rowsOf(p *page) []row {
 	case pageTracks:
 		rows, _ := m.applySets(p, m.trackRowsAll())
 		return rows
+	case pageSearch:
+		return m.searchRows(p)
 	}
 	return nil
 }
@@ -178,27 +185,35 @@ func (m Model) playlistRows(folder []string) []row {
 func (m Model) albumRows() []row {
 	rows := make([]row, 0, len(m.library.albums))
 	for _, a := range m.library.albums {
-		label := orURI(a.Name, a.URI)
-		if len(a.ArtistNames) > 0 {
-			label += " — " + strings.Join(a.ArtistNames, ", ")
-		}
-		info := ""
-		if a.Year > 0 {
-			info = fmt.Sprint(a.Year)
-		}
-		rows = append(rows, row{icon: "◎", label: label, info: info, uri: a.URI,
-			open: &page{kind: pageTracks, title: orURI(a.Name, a.URI), uri: a.URI}})
+		rows = append(rows, albumRow(a))
 	}
 	return rows
+}
+
+func albumRow(a api.LibraryAlbum) row {
+	label := orURI(a.Name, a.URI)
+	if len(a.ArtistNames) > 0 {
+		label += " — " + strings.Join(a.ArtistNames, ", ")
+	}
+	info := ""
+	if a.Year > 0 {
+		info = fmt.Sprint(a.Year)
+	}
+	return row{icon: "◎", label: label, info: info, uri: a.URI,
+		open: &page{kind: pageTracks, title: orURI(a.Name, a.URI), uri: a.URI}}
 }
 
 func (m Model) artistRows() []row {
 	rows := make([]row, 0, len(m.library.artists))
 	for _, a := range m.library.artists {
-		rows = append(rows, row{icon: "☺", label: orURI(a.Name, a.URI), uri: a.URI,
-			open: &page{kind: pageTracks, title: orURI(a.Name, a.URI), uri: a.URI}})
+		rows = append(rows, artistRow(a))
 	}
 	return rows
+}
+
+func artistRow(a api.LibraryArtist) row {
+	return row{icon: "☺", label: orURI(a.Name, a.URI), uri: a.URI,
+		open: &page{kind: pageTracks, title: orURI(a.Name, a.URI), uri: a.URI}}
 }
 
 func orURI(name, uri string) string {
@@ -296,7 +311,7 @@ func (m Model) handlePageKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if p.kind == pageTracks {
 			m.navigated = true
 		}
-		return m, m.fetchLiked()
+		return m, tea.Batch(m.fetchLiked(), m.searchMore())
 	}
 
 	switch msg.String() {
@@ -326,6 +341,11 @@ func (m Model) handlePageKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // page's context.
 func (m Model) playRow(r row) (tea.Model, tea.Cmd) {
 	switch {
+	case r.kind == rowTrack && m.page().kind == pageSearch:
+		uri := r.uri
+		m.followURI, m.navigated = uri, false
+		m.setNote("Playing " + r.label)
+		return m, m.action(func(ctx context.Context) error { return m.client.Play(ctx, uri, "") })
 	case r.kind == rowTrack && len(m.page().sets) > 0:
 		return m.playSetRow(r)
 	case r.kind == rowTrack:

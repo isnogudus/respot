@@ -301,6 +301,12 @@ func (m Model) renderBreadcrumb(w int) string {
 			info = fmt.Sprintf("%d of %d", n, len(m.trackRowsAll()))
 		}
 	}
+	if p.kind == pageSearch {
+		info = ""
+		if l := m.searchList(p); l != nil && p.search != searchTop && len(l.rows) > 0 {
+			info = fmt.Sprintf("%d of %s", len(l.rows), searchCount(l))
+		}
+	}
 	if p.filter != "" {
 		info += accentStyle.Render("  /" + p.filter)
 	}
@@ -329,7 +335,7 @@ func (m Model) renderPage(w int) []string {
 	for i := p.offset; i < len(rows) && i < p.offset+height; i++ {
 		r := rows[i]
 		mark := "  "
-		playing := (r.kind == rowTrack && r.uri == playingTrack && m.listURI() == playingCtx) ||
+		playing := (r.kind == rowTrack && r.uri == playingTrack && (m.listURI() == playingCtx || p.kind == pageSearch)) ||
 			(r.kind == rowLink && r.uri != "" && r.uri == playingCtx)
 		if playing {
 			mark = accentStyle.Render("▶ ")
@@ -393,6 +399,8 @@ func (m Model) emptyText() string {
 		return state(lib.albumsState, "albums")
 	case pageArtists:
 		return state(lib.artistsState, "artists")
+	case pageSearch:
+		return m.searchEmptyText(p)
 	case pageTracks:
 		uri := m.listURI()
 		ls := m.lists[uri]
@@ -477,6 +485,7 @@ func (m Model) renderHelp(w int) string {
 			{"x", "remove selected track from your playlist, or delete the selected playlist"},
 			{"N", "new playlist, at the top of your library"},
 			{"F", "filter the track list by a playlist: without its tracks, or only those also in it"},
+			{"S", "search Spotify for tracks, artists, albums and playlists"},
 			{"o  a", "play / queue a Spotify URI or link"},
 		}},
 	}

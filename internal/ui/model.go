@@ -60,6 +60,7 @@ const (
 	inputQueue
 	inputFilter
 	inputNewPlaylist
+	inputSearch
 )
 
 // listState is a loaded context track listing.
@@ -125,6 +126,9 @@ type Model struct {
 
 	mode  inputMode
 	input textinput.Model
+
+	// searches are the results of the searches made, by query.
+	searches map[string]*searchState
 
 	// played is a filtered page playing as a list, or nil.
 	played *playedList
@@ -265,6 +269,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case playListMsg:
 		return m.applyPlayList(msg)
+
+	case searchMsg:
+		return m.applySearch(msg)
 
 	case listUpdatedMsg:
 		return m.applyListUpdated(msg)
@@ -434,6 +441,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startInput(inputNewPlaylist)
 	case "F":
 		return m.openSetMenu()
+	case "S":
+		return m.startInput(inputSearch)
 	case "o":
 		return m.startInput(inputPlay)
 	case "a":
@@ -503,6 +512,9 @@ func (m Model) startInput(mode inputMode) (tea.Model, tea.Cmd) {
 	case inputNewPlaylist:
 		m.input.Prompt = "New playlist: "
 		m.input.Placeholder = "name"
+	case inputSearch:
+		m.input.Prompt = "Search: "
+		m.input.Placeholder = "tracks, artists, albums, playlists"
 	}
 	return m, m.input.Focus()
 }
@@ -522,6 +534,9 @@ func (m Model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.Blur()
 		if mode == inputNewPlaylist {
 			return m.createPlaylist(m.input.Value())
+		}
+		if mode == inputSearch {
+			return m.startSearch(m.input.Value())
 		}
 		uri, err := normalizeURI(m.input.Value())
 		if err != nil {

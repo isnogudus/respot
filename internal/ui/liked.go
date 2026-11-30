@@ -53,7 +53,7 @@ func (m *Model) fetchLiked() tea.Cmd {
 	}
 
 	want(m.currentURI())
-	if p := m.page(); p.kind == pageTracks {
+	if p := m.page(); p.kind == pageTracks || p.kind == pageSearch {
 		rows := m.rows()
 		for i := p.offset; i < len(rows) && i < p.offset+m.listHeight(); i++ {
 			want(rows[i].uri)
