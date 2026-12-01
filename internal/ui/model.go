@@ -86,10 +86,13 @@ type Model struct {
 
 	status    *api.Status
 	statusAt  time.Time
-	loaded    bool
-	reachable bool
-	connErr   error
-	wsUp      bool
+	trackHeld bool // status shows the last track while the next one loads
+	// keyRefusals counts audio keys Spotify refused in a row, see notePlaybackError.
+	keyRefusals int
+	loaded      bool
+	reachable   bool
+	connErr     error
+	wsUp        bool
 
 	err    error
 	errAt  time.Time
@@ -212,7 +215,7 @@ func (m Model) position() int64 {
 		return 0
 	}
 	pos := st.Track.Position
-	if !st.Paused && !st.Stopped && !st.Buffering {
+	if !st.Paused && !st.Stopped && (!st.Buffering || m.trackHeld) {
 		pos += time.Since(m.statusAt).Milliseconds()
 	}
 	return max(0, min(pos, st.Track.Duration))
@@ -259,7 +262,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tickMsg:
-		if m.err != nil && time.Since(m.errAt) > errorTTL {
+		if m.errExpired() {
 			m.err = nil
 		}
 		if m.note != "" && time.Since(m.noteAt) > errorTTL {
@@ -271,8 +274,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.fetchStatus(), poll())
 
 	case EventMsg:
-		if msg.Type == "queue" {
+		switch msg.Type {
+		case "queue":
 			return m, tea.Batch(m.fetchStatus(), m.fetchQueue())
+		case "playback_error":
+			m.notePlaybackError(msg.Data)
+		case "metadata":
+			m.noteTrackLoaded()
 		}
 		return m, m.fetchStatus()
 
@@ -306,7 +314,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		hadSession := m.status != nil
 		m.reachable, m.connErr = true, nil
-		m.status, m.statusAt = msg.st, time.Now()
+		st, held := m.holdTrack(msg.st)
+		m.status, m.statusAt, m.trackHeld = st, time.Now(), held
 		m.syncPlayed()
 		if msg.st == nil {
 			return m, m.fetchLogin()
