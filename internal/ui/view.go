@@ -367,7 +367,7 @@ func (m Model) renderPage(w int) []string {
 		pad := max(1, w-1-lipgloss.Width(prefix)-lipgloss.Width(label)-lipgloss.Width(info))
 		line := prefix + label + strings.Repeat(" ", pad) + info + " "
 		if i == p.cursor {
-			line = cursorStyle.Width(w).Render(line)
+			line = highlight(line, w)
 		}
 		out = append(out, line)
 	}
@@ -513,4 +513,20 @@ func fmtDur(ms int64) string {
 		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
 	}
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
+
+// highlight gives a rendered line the cursor's background across the width
+// w. The styled parts inside it each end with a reset, which would end the
+// background with them, so it is set again after every one.
+func highlight(line string, w int) string {
+	probe := cursorStyle.Render("x")
+	on := probe[:strings.Index(probe, "x")]
+	if on == "" {
+		return cursorStyle.Width(w).Render(line) // no colors to set
+	}
+	line += strings.Repeat(" ", max(0, w-lipgloss.Width(line)))
+	for _, reset := range []string{"\x1b[0m", "\x1b[m"} {
+		line = strings.ReplaceAll(line, reset, reset+on)
+	}
+	return on + line + "\x1b[0m"
 }

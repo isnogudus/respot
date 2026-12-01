@@ -269,7 +269,7 @@ func (m Model) renderMenu() string {
 		pad := max(1, inner-3-lipgloss.Width(label)-lipgloss.Width(arrow))
 		line := " " + accentStyle.Render(it.icon) + " " + label + strings.Repeat(" ", pad) + subtleStyle.Render(arrow)
 		if i == mn.cursor {
-			line = cursorStyle.Width(inner).Render(line)
+			line = highlight(line, inner)
 		}
 		lines = append(lines, line)
 	}
