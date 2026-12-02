@@ -91,6 +91,11 @@ func (m *Model) followCursor(force bool) {
 	if p.kind != pageTracks || p.filter != "" || m.listURI() == "" || m.listURI() != m.contextURI() {
 		return
 	}
+	// A held track is the one on its way out while the next loads: following
+	// it would pull the cursor back from a track the user just started.
+	if m.trackHeld && !force {
+		return
+	}
 	rows := m.rows()
 	onFollowed := m.followURI != "" && p.cursor < len(rows) && rows[p.cursor].uri == m.followURI
 	if !force && !onFollowed && (m.followURI != "" || m.navigated) {

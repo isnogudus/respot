@@ -103,3 +103,25 @@ func TestOtherPlaybackErrorsDoNotCountAsRefusals(t *testing.T) {
 		t.Fatalf("restricted media reported as %v", m.err)
 	}
 }
+
+func TestStartingATrackDoesNotPullTheCursorBackWhileItLoads(t *testing.T) {
+	m := newTestModel(t)
+	m = press(m, "c")
+	m = update(m, listMsg{uri: testCtx, ct: testTracks(testCtx, 100)})
+	m = press(m, "down", "down", "down") // T4, while T1 plays
+
+	m = update(m, key("enter"))
+	m = update(m, loading())
+	if c := m.page().cursor; c != 4 {
+		t.Fatalf("cursor = %d while T4 loads, want it to stay on T4", c)
+	}
+
+	m = update(m, status(testCtx, 4))
+	if c := m.page().cursor; c != 4 {
+		t.Fatalf("cursor = %d once T4 plays", c)
+	}
+	m = update(m, status(testCtx, 5))
+	if c := m.page().cursor; c != 5 {
+		t.Fatalf("cursor = %d, want it to follow playback on to T5", c)
+	}
+}
