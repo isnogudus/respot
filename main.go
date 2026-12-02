@@ -1,4 +1,4 @@
-// Command my-spotify-tui is a terminal UI for the go-librespot daemon.
+// Command respot is a terminal UI for the go-librespot daemon.
 package main
 
 import (
@@ -20,7 +20,13 @@ func main() {
 	}
 	addr := flag.String("addr", defAddr, "go-librespot API base URL (env LIBRESPOT_ADDR)")
 	cover := flag.String("cover", "auto", "album cover: auto, iterm2, kitty, blocks or off")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("respot", version())
+		return
+	}
 
 	coverMode, err := ui.ParseCoverMode(*cover)
 	if err != nil {

@@ -29,7 +29,12 @@ go install github.com/isnogudus/respot@latest
 respot                                   # uses http://localhost:3678
 respot -addr http://raspberrypi.local:3678
 LIBRESPOT_ADDR=http://raspberrypi.local:3678 respot
+respot -version                          # which release, or which commit
 ```
+
+`@latest` installs the newest release; a version such as `@v0.1.0` pins one.
+The [releases](https://github.com/isnogudus/respot/releases) list what each
+one brought and which go-librespot it needs.
 
 The daemon's API has no authentication. To control a daemon on another
 machine, prefer an SSH tunnel over exposing its port:
