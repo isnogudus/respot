@@ -185,3 +185,29 @@ func TestAListThatNoLongerPlaysIsDropped(t *testing.T) {
 		t.Fatalf("a list the daemon no longer plays must be dropped quietly, err %v", m.err)
 	}
 }
+
+// The cursor follows playback on a filtered list after the track it
+// followed has left the list.
+func TestTheCursorFollowsOnAfterThePlayingTrackLeftTheList(t *testing.T) {
+	f := &fakeDaemon{}
+	m := onLikedSongs(t, newTestModelWith(t, f.client(t)))
+	m = update(m, listMsg{uri: testCtx, ct: tracksOf(testCtx, 0, 1)})
+	m = pickSet(t, m, "Cool", false) // T2 … T5
+	m = press(m, "down")             // T3
+	nm, cmd := m.Update(key("enter"))
+	m = run(nm.(Model), cmd)
+	m = update(m, status("", 3))
+
+	// T3 goes to Cool and leaves the list while it plays.
+	m = update(m, libraryWriteMsg{changed: testCtx})
+	nm, cmd = m.Update(listMsg{uri: testCtx, ct: tracksOf(testCtx, 0, 1, 3)})
+	m = run(nm.(Model), cmd)
+
+	for _, track := range []int{4, 5} {
+		m = update(m, status("", track))
+		rows := m.rows()
+		if c := m.page().cursor; c >= len(rows) || rows[c].uri != trackURI(track) {
+			t.Fatalf("cursor on row %d while T%d plays, want it on T%d", c, track, track)
+		}
+	}
+}

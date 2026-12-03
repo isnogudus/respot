@@ -98,6 +98,12 @@ func (m *Model) followCursor(force bool) {
 	}
 	rows := m.rows()
 	onFollowed := m.followURI != "" && p.cursor < len(rows) && rows[p.cursor].uri == m.followURI
+	// The followed track can leave the list, as one added to the playlist a
+	// filtered list leaves out does. The cursor was not moved off it then:
+	// it lost its row, and following carries on.
+	if m.followURI != "" && !m.navigated && !slices.ContainsFunc(rows, func(r row) bool { return r.uri == m.followURI }) {
+		onFollowed = true
+	}
 	if !force && !onFollowed && (m.followURI != "" || m.navigated) {
 		return
 	}
