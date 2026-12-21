@@ -31,11 +31,11 @@ impl fmt::Display for ShownError {
         match self {
             Self::Text(s) => f.write_str(s),
             Self::Throttled { limited: true, .. } => f.write_str(
-                "Spotify is rate limiting playback, the daemon is waiting before the next track",
+                "Spotify is rate limiting playback, the player is waiting before the next track",
             ),
             Self::Throttled { refusals, .. } => write!(
                 f,
-                "Spotify refused {refusals} tracks in a row, playback is probably throttled; the daemon is slowing down"
+                "Spotify refused {refusals} tracks in a row, playback is probably throttled; the player is slowing down"
             ),
         }
     }

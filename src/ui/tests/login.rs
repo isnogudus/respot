@@ -66,7 +66,7 @@ fn conn_problems_are_told_apart() {
     drop(listener);
     let refused = Client::new(&format!("http://{addr}")).status().unwrap_err();
     assert_eq!(
-        conn_problem(&refused).0,
+        conn_problem(&refused, false).0,
         "go-librespot is not running",
         "{refused:?}"
     );
@@ -77,7 +77,7 @@ fn conn_problems_are_told_apart() {
     let timed_out = Client::with_timeout(&format!("http://{addr}"), Duration::from_millis(50))
         .status()
         .unwrap_err();
-    let (headline, hint) = conn_problem(&timed_out);
+    let (headline, hint) = conn_problem(&timed_out, false);
     assert_eq!(headline, "go-librespot does not answer", "{timed_out:?}");
     assert!(hint.contains("logging in"), "{hint}");
     drop(hang);
@@ -131,4 +131,14 @@ fn library_reloads_once_the_daemon_has_a_session() {
         !m.retry_failed_library().is_empty(),
         "retry_failed_library still sees the failed listing"
     );
+}
+
+#[test]
+fn the_built_in_player_names_spotify_not_a_daemon() {
+    let (headline, hint) = conn_problem(&ApiError::Other("connecting: refused".into()), true);
+    assert!(
+        headline.contains("Spotify") && headline.contains("refused"),
+        "{headline}"
+    );
+    assert!(!headline.contains("go-librespot") && !hint.contains("daemon"));
 }

@@ -21,6 +21,13 @@ impl Model {
 
     /// Explains a daemon that answers but has no Spotify session.
     pub(super) fn login_lines(&self) -> Vec<String> {
+        if let Some(a) = self.login_auth.as_ref().filter(|a| a.code.is_empty()) {
+            return vec![
+                MUTED.render("Log in to Spotify in your browser. If it did not open, go to ")
+                    + &ACCENT.render(&a.url),
+                SUBTLE.render("respot continues by itself once you are logged in."),
+            ];
+        }
         if let Some(a) = &self.login_auth {
             let mut second =
                 MUTED.render("and, if asked, enter the code ") + &TITLE.render(&a.code);
@@ -32,6 +39,12 @@ impl Model {
             return vec![
                 MUTED.render("Connect go-librespot to Spotify: open ") + &ACCENT.render(&a.url),
                 second,
+            ];
+        }
+        if self.client.is_embedded() {
+            return vec![
+                MUTED.render("Connecting to Spotify …"),
+                SUBTLE.render("Set RESPOT_LOG to a file name to see what happens."),
             ];
         }
         if self.login_known && !self.login_ready {
@@ -50,7 +63,13 @@ impl Model {
 }
 
 /// Says in words why the daemon cannot be talked to: a headline and a hint.
-pub(super) fn conn_problem(err: &ApiError) -> (String, String) {
+pub(super) fn conn_problem(err: &ApiError, embedded: bool) -> (String, String) {
+    if embedded {
+        return (
+            format!("No connection to Spotify: {err}"),
+            "Retrying by itself.".into(),
+        );
+    }
     match err {
         ApiError::Refused(_) => (
             "go-librespot is not running".into(),

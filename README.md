@@ -43,6 +43,37 @@ machine, prefer an SSH tunnel over exposing its port:
 ssh -N -L 3678:127.0.0.1:3678 pi@raspberrypi.local
 ```
 
+## The Rust version plays by itself
+
+The Rust port on this branch needs no daemon: started without `-addr` it is
+its own Spotify Connect device, built on
+[librespot](https://github.com/librespot-org/librespot).
+
+```sh
+cargo install --locked --path .
+respot
+```
+
+- The first start opens Spotify's login in the browser (`-no-browser` only
+  shows the address). The credentials are kept in `~/.config/respot`,
+  downloaded audio in the cache folder, at most 1 GB.
+- The device is called `respot`; `-name` changes that.
+- Quitting respot stops the music and takes the device off Spotify Connect.
+- `-addr URL` or `LIBRESPOT_ADDR` steers a go-librespot daemon as before.
+- `RESPOT_LOG=file` writes the player's log, `RESPOT_LOG_LEVEL=debug` more
+  of it.
+- On macOS the media keys, headphone buttons and the Now Playing widget
+  control it and show the track with its cover.
+- When tracks fail to load one after the other, as they all do while Spotify
+  throttles an account, the next one waits: 1 s after the second failure,
+  doubling up to 16 s. respot says so on its message line.
+- A connection that leaves a request for an audio key unanswered is replaced
+  at once, and what played is taken up again where it stood. The same happens
+  after any other loss of the connection, for up to ten minutes.
+- `third_party/librespot-connect` is librespot-connect 0.8.0 with a few
+  additions, see its README. `--locked` matters: librespot 0.8.0 does not build with
+  the newest release of one of its build dependencies.
+
 ## Browsing
 
 The player sits on top, below it a page you browse with the arrow keys:

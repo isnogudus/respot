@@ -139,8 +139,11 @@ impl Model {
         }
         if !self.reachable {
             let (headline, hint) = match &self.conn_err {
-                Some(e) => conn_problem(e),
-                None => conn_problem(&ApiError::Other("no answer".into())),
+                Some(e) => conn_problem(e, self.client.is_embedded()),
+                None => conn_problem(
+                    &ApiError::Other("no answer".into()),
+                    self.client.is_embedded(),
+                ),
             };
             return Some(vec![
                 ERR.render(&format!("{headline} at {}", self.client.base())),

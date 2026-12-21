@@ -1,4 +1,5 @@
-//! A small client for the go-librespot daemon HTTP API.
+//! What the UI asks its player: the built-in one, or a go-librespot daemon
+//! over its HTTP API.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -10,6 +11,8 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+
+use crate::engine::Engine;
 
 /// What went wrong talking to the daemon.
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +331,8 @@ struct Response {
 pub struct Client {
     base: String,
     http: ureq::Agent,
+    /// The built-in player; with it nothing goes over HTTP.
+    engine: Option<Arc<Engine>>,
 }
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -348,7 +353,21 @@ impl Client {
         Self {
             base: base.trim_end_matches('/').to_string(),
             http,
+            engine: None,
         }
+    }
+
+    /// Creates a client that asks the built-in player instead of a daemon.
+    pub fn embedded(engine: Arc<Engine>) -> Self {
+        Self {
+            engine: Some(engine),
+            ..Self::new("")
+        }
+    }
+
+    /// Reports whether the built-in player answers, rather than a daemon.
+    pub fn is_embedded(&self) -> bool {
+        self.engine.is_some()
     }
 
     /// Returns the daemon base URL.
@@ -395,6 +414,9 @@ impl Client {
 
     /// Returns the player status, or None when there is no active session.
     pub fn status(&self) -> Result<Option<Status>> {
+        if let Some(engine) = &self.engine {
+            return engine.status();
+        }
         let resp = self.get("/status")?;
         checked("GET", "/status", &resp)?;
         if resp.status == 204 {
@@ -406,6 +428,9 @@ impl Client {
     /// Reports whether the daemon is logged in and ready to play; it is not
     /// while it is still logging in to Spotify.
     pub fn ready(&self) -> Result<bool> {
+        if let Some(engine) = &self.engine {
+            return engine.ready();
+        }
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Root {
@@ -422,6 +447,9 @@ impl Client {
     /// Returns the pairing code the daemon waits on, or None when it waits
     /// on none.
     pub fn auth_code(&self) -> Result<Option<DeviceAuth>> {
+        if let Some(engine) = &self.engine {
+            return engine.auth_code();
+        }
         let resp = self.get("/auth/code")?;
         if resp.status == 404 || resp.status == 204 {
             return Ok(None); // older daemons lack the endpoint
@@ -433,6 +461,9 @@ impl Client {
     /// Lists the tracks of a context. It never blocks on the network on the
     /// daemon side; poll until the result is complete.
     pub fn context_tracks(&self, uri: &str) -> Result<ContextTracks> {
+        if let Some(engine) = &self.engine {
+            return engine.context_tracks(uri);
+        }
         let path = format!("/context/tracks?uri={}", query_escape(uri));
         let resp = self.get(&path)?;
         if resp.status == 404 {
@@ -447,16 +478,25 @@ impl Client {
 
     /// Lists all playlists in the user's library, in library order.
     pub fn library_playlists(&self) -> Result<Vec<LibraryPlaylist>> {
+        if let Some(engine) = &self.engine {
+            return engine.library_playlists();
+        }
         self.fetch_all_pages("/library/playlists")
     }
 
     /// Lists the user's saved albums, most recently saved first.
     pub fn library_albums(&self) -> Result<Vec<LibraryAlbum>> {
+        if let Some(engine) = &self.engine {
+            return engine.library_albums();
+        }
         self.fetch_all_pages("/library/albums")
     }
 
     /// Lists the artists the user follows, most recent first.
     pub fn library_artists(&self) -> Result<Vec<LibraryArtist>> {
+        if let Some(engine) = &self.engine {
+            return engine.library_artists();
+        }
         self.fetch_all_pages("/library/artists")
     }
 
@@ -482,6 +522,9 @@ impl Client {
 
     /// Tells for each of uris whether it is in Liked Songs.
     pub fn liked(&self, uris: &[String]) -> Result<HashMap<String, bool>> {
+        if let Some(engine) = &self.engine {
+            return engine.liked(uris);
+        }
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Item {
@@ -501,6 +544,9 @@ impl Client {
 
     /// Saves uris to, or removes them from, Liked Songs.
     pub fn set_liked(&self, uris: &[String], liked: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.set_liked(uris, liked);
+        }
         self.library_write("/library/liked", json!({"uris": uris, "liked": liked}))
     }
 
@@ -510,6 +556,9 @@ impl Client {
         playlist_uri: &str,
         uris: &[String],
     ) -> Result<HashMap<String, bool>> {
+        if let Some(engine) = &self.engine {
+            return engine.playlist_contains(playlist_uri, uris);
+        }
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Item {
@@ -542,6 +591,9 @@ impl Client {
         uri: &str,
         position: usize,
     ) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.remove_from_playlist(playlist_uri, uri, position);
+        }
         let path = "/library/playlists/remove_track";
         let body = json!({"playlist_uri": playlist_uri, "uri": uri, "position": position});
         let resp = self.call("POST", path, Some(body))?;
@@ -558,6 +610,9 @@ impl Client {
     /// create playlists; `PlaylistChanged` that the playlist was created but
     /// the library kept changing, so it is not in the library.
     pub fn create_playlist(&self, name: &str) -> Result<String> {
+        if let Some(engine) = &self.engine {
+            return engine.create_playlist(name);
+        }
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Created {
@@ -578,6 +633,9 @@ impl Client {
     /// user owns and unfollows anyone else's. Spotify keeps the playlist
     /// itself, for its followers and to be restored.
     pub fn remove_playlist(&self, playlist_uri: &str) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.remove_playlist(playlist_uri);
+        }
         let path = "/library/playlists/remove";
         let resp = self.call("POST", path, Some(json!({"playlist_uri": playlist_uri})))?;
         match resp.status {
@@ -590,6 +648,9 @@ impl Client {
 
     /// Appends uris to the end of a playlist.
     pub fn add_to_playlist(&self, playlist_uri: &str, uris: &[String]) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.add_to_playlist(playlist_uri, uris);
+        }
         self.library_write(
             "/library/playlists/add_tracks",
             json!({"playlist_uri": playlist_uri, "uris": uris}),
@@ -606,20 +667,32 @@ impl Client {
     }
 
     pub fn play_pause(&self) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.play_pause();
+        }
         self.post("/player/playpause", None)
     }
 
     pub fn next(&self) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.next();
+        }
         self.post("/player/next", None)
     }
 
     pub fn prev(&self) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.prev();
+        }
         self.post("/player/prev", None)
     }
 
     /// Starts playing uri; skip_to optionally selects a track within a
     /// context.
     pub fn play(&self, uri: &str, skip_to: &str) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.play(uri, skip_to);
+        }
         let mut body = json!({"uri": uri});
         if !skip_to.is_empty() {
             body["skip_to_uri"] = json!(skip_to);
@@ -631,6 +704,9 @@ impl Client {
     /// skip_to when set. `PlayListUnavailable` means the daemon cannot: one
     /// before /player/play took uris answers 400.
     pub fn play_list(&self, uris: &[String], skip_to: &str) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.play_list(uris, skip_to);
+        }
         let mut body = json!({"uris": uris});
         if !skip_to.is_empty() {
             body["skip_to_uri"] = json!(skip_to);
@@ -646,6 +722,9 @@ impl Client {
     /// the playing one keeps playing. `NotPlayingList` means no such list
     /// plays; `PlayListUnavailable` that the daemon cannot update one.
     pub fn update_list(&self, uris: &[String]) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.update_list(uris);
+        }
         let path = "/player/update_list";
         let resp = self.call("POST", path, Some(json!({"uris": uris})))?;
         match resp.status {
@@ -656,10 +735,16 @@ impl Client {
     }
 
     pub fn add_to_queue(&self, uri: &str) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.add_to_queue(uri);
+        }
         self.post("/player/add_to_queue", Some(json!({"uri": uri})))
     }
 
     pub fn seek(&self, pos_ms: i64, relative: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.seek(pos_ms, relative);
+        }
         self.post(
             "/player/seek",
             Some(json!({"position": pos_ms, "relative": relative})),
@@ -667,6 +752,9 @@ impl Client {
     }
 
     pub fn set_volume(&self, vol: i64, relative: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.set_volume(vol, relative);
+        }
         self.post(
             "/player/volume",
             Some(json!({"volume": vol, "relative": relative})),
@@ -674,6 +762,9 @@ impl Client {
     }
 
     pub fn set_shuffle(&self, on: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.set_shuffle(on);
+        }
         self.post(
             "/player/shuffle_context",
             Some(json!({"shuffle_context": on})),
@@ -681,6 +772,9 @@ impl Client {
     }
 
     pub fn set_repeat_context(&self, on: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.set_repeat_context(on);
+        }
         self.post(
             "/player/repeat_context",
             Some(json!({"repeat_context": on})),
@@ -688,11 +782,17 @@ impl Client {
     }
 
     pub fn set_repeat_track(&self, on: bool) -> Result<()> {
+        if let Some(engine) = &self.engine {
+            return engine.set_repeat_track(on);
+        }
         self.post("/player/repeat_track", Some(json!({"repeat_track": on})))
     }
 
     /// Returns the play order, or None when there is no active session.
     pub fn queue(&self) -> Result<Option<Queue>> {
+        if let Some(engine) = &self.engine {
+            return engine.queue();
+        }
         let path = "/player/queue";
         let resp = self.get(path)?;
         match resp.status {
@@ -705,6 +805,9 @@ impl Client {
 
     /// Finds tracks, most relevant first.
     pub fn search_tracks(&self, q: &str, offset: usize, limit: usize) -> Result<Page<Track>> {
+        if let Some(engine) = &self.engine {
+            return engine.search_tracks(q, offset, limit);
+        }
         self.search("tracks", q, offset, limit)
     }
 
@@ -715,6 +818,9 @@ impl Client {
         offset: usize,
         limit: usize,
     ) -> Result<Page<LibraryAlbum>> {
+        if let Some(engine) = &self.engine {
+            return engine.search_albums(q, offset, limit);
+        }
         self.search("albums", q, offset, limit)
     }
 
@@ -725,6 +831,9 @@ impl Client {
         offset: usize,
         limit: usize,
     ) -> Result<Page<LibraryArtist>> {
+        if let Some(engine) = &self.engine {
+            return engine.search_artists(q, offset, limit);
+        }
         self.search("artists", q, offset, limit)
     }
 
@@ -735,6 +844,9 @@ impl Client {
         offset: usize,
         limit: usize,
     ) -> Result<Page<SearchPlaylist>> {
+        if let Some(engine) = &self.engine {
+            return engine.search_playlists(q, offset, limit);
+        }
         self.search("playlists", q, offset, limit)
     }
 
@@ -778,6 +890,9 @@ impl Client {
     /// event. It reconnects with a backoff for as long as the process runs
     /// and reports connection changes through on_conn.
     pub fn stream_events(&self, mut on_event: impl FnMut(Event), mut on_conn: impl FnMut(bool)) {
+        if let Some(engine) = &self.engine {
+            return engine.stream_events(on_event, on_conn);
+        }
         let ws_url = format!(
             "ws{}/events",
             self.base.strip_prefix("http").unwrap_or(&self.base)

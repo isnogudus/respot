@@ -2,27 +2,51 @@
 name = "respot"
 version = "0.1.0"
 edition = "2024"
-description = "A terminal UI for the go-librespot daemon"
+description = "A Spotify player for the terminal"
 license = "MIT"
 repository = "https://github.com/isnogudus/respot"
 build = "build.rs"
 
 [dependencies]
 base64 = "0.22"
+bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 crossterm = "0.29"
+http = "1"
+librespot-connect = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-core = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-metadata = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-playback = { version = "0.8.0", default-features = false, features = ["rodio-backend", "rustls-tls-webpki-roots"] }
+librespot-protocol = "0.8.0"
+log = { version = "0.4", features = ["std"] }
+open = "5"
+protobuf = "3.7"
+protobuf-json-mapping = "3.7"
+rand = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+sha2 = "0.10"
 terminal-colorsaurus = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 ureq = { version = "3", features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 
 [dev-dependencies]
 tiny_http = "0.12"
 
+# librespot-connect with the play order and the queue made reachable; see
+# third_party/librespot-connect/README.md.
+[patch.crates-io]
+librespot-connect = { path = "third_party/librespot-connect" }
+
 [profile.release]
 lto = "thin"
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
+souvlaki = "0.9.3"
