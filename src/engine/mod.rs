@@ -49,6 +49,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// How long after a lost session playback is still taken up again.
 const RESUME_WITHIN: Duration = Duration::from_secs(600);
+/// How long a step from a parked track waits for its play order.
+const PARKED_LOAD_WAIT: Duration = Duration::from_secs(3);
+/// How often a session is looked at for whether it still lives.
+const SESSION_CHECK: Duration = Duration::from_secs(1);
 
 /// Where the player keeps its things and what it calls itself.
 pub struct Config {
@@ -160,6 +164,17 @@ impl Resume {
             repeat: snapshot.repeat_context,
             seen: Instant::now(),
         })
+    }
+
+    /// Moves the position it starts at.
+    fn seek(&mut self, pos_ms: i64, relative: bool) {
+        let base = if relative { self.position_ms } else { 0 };
+        self.position_ms = (base + pos_ms).clamp(0, i64::from(u32::MAX));
+    }
+
+    /// Whether a new session loads it by itself, `waited` after it was seen.
+    fn loads_after(&self, waited: Duration) -> bool {
+        waited < RESUME_WITHIN
     }
 
     /// The state of a device that holds it paused.
@@ -349,6 +364,30 @@ impl Engine {
         Ok(true)
     }
 
+    /// Loads the parked track without starting it, so that a step to its
+    /// neighbours has a play order to walk. Spotify resolves a context after
+    /// the load is taken, hence the wait for the neighbours to show up; a
+    /// track without any is not waited for longer than PARKED_LOAD_WAIT.
+    fn load_parked(&self) -> Result<()> {
+        if !self.inner.shows_parked() {
+            return Ok(());
+        }
+        let live = self.inner.live().ok_or(ApiError::NoSession)?;
+        let Some(parked) = self.inner.parked.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let request = parked.request(&self.inner.started.lock().unwrap(), Duration::ZERO);
+        self.load(&live, request)?;
+        let mut snapshot = live.snapshot.clone();
+        self.rt.block_on(async {
+            let loaded = snapshot.wait_for(|now| {
+                Resume::of(now, 0).is_some() && !(now.prev.is_empty() && now.next.is_empty())
+            });
+            let _ = tokio::time::timeout(PARKED_LOAD_WAIT, loaded).await;
+        });
+        Ok(())
+    }
+
     /// Pauses or goes on; nothing happens when it is so already.
     pub fn set_paused(&self, paused: bool) -> Result<()> {
         if self.inner.shows_parked() {
@@ -368,10 +407,12 @@ impl Engine {
     }
 
     pub fn next(&self) -> Result<()> {
+        self.load_parked()?;
         sent(self.active()?.spirc.next())
     }
 
     pub fn prev(&self) -> Result<()> {
+        self.load_parked()?;
         sent(self.active()?.spirc.prev())
     }
 
@@ -442,6 +483,14 @@ impl Engine {
     }
 
     pub fn seek(&self, pos_ms: i64, relative: bool) -> Result<()> {
+        if self.inner.shows_parked() {
+            // Nothing is loaded that could seek; the track starts there.
+            if let Some(parked) = self.inner.parked.lock().unwrap().as_mut() {
+                parked.seek(pos_ms, relative);
+            }
+            self.inner.emit("state", Value::Null);
+            return Ok(());
+        }
         let live = self.active()?;
         let base = if relative {
             position_of(&live.snapshot.borrow(), &live.session)
@@ -569,12 +618,22 @@ impl Inner {
     }
 
     /// Starts what played when the last session was lost, on the new one.
+    /// What was paused long ago, or stopped playing long ago, is not loaded
+    /// behind the user's back: it is parked, shown as paused and started
+    /// again on the next play.
     fn take_up_again(&self) {
-        let Some(resume) = self.resume.lock().unwrap().take() else {
+        let Some(mut resume) = self.resume.lock().unwrap().take() else {
             return;
         };
         let waited = resume.seen.elapsed();
-        let Some(live) = self.live().filter(|_| waited < RESUME_WITHIN) else {
+        if !resume.loads_after(waited) {
+            log::info!("keeping {} paused after the session was lost", resume.track);
+            resume.playing = false;
+            *self.parked.lock().unwrap() = Some(resume);
+            self.emit("state", Value::Null);
+            return;
+        }
+        let Some(live) = self.live() else {
             return;
         };
         log::info!(
@@ -675,7 +734,18 @@ async fn run(inner: Arc<Inner>) {
                 *inner.problem.lock().unwrap() = None;
                 inner.emit("active", Value::Null);
                 inner.take_up_again();
-                device.await;
+                let session = inner.live().map(|live| live.session);
+                let lost = tokio::select! {
+                    () = device => false,
+                    () = lost(session.clone()) => true,
+                };
+                // The device's loop only looks at the session when something
+                // else wakes it, which nothing does while the music is
+                // paused: a dead session would stay until the next key.
+                if lost && let Some(session) = session {
+                    log::warn!("the session is lost, connecting again");
+                    session.dealer().close().await;
+                }
                 *inner.live.write().unwrap() = None;
                 inner.emit("inactive", Value::Null);
             }
@@ -686,6 +756,16 @@ async fn run(inner: Arc<Inner>) {
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Returns once the session is no longer usable.
+async fn lost(session: Option<Session>) {
+    let Some(session) = session else {
+        return std::future::pending().await;
+    };
+    while !session.is_invalid() {
+        tokio::time::sleep(SESSION_CHECK).await;
     }
 }
 
@@ -960,6 +1040,26 @@ mod tests {
             playing: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_session_only_loads_what_it_lost_a_moment_ago() {
+        let state = snapshot("spotify:album:a", "spotify:track:t");
+        let resume = Resume::of(&state, 0).expect("it played");
+        assert!(resume.loads_after(Duration::from_secs(30)));
+        assert!(!resume.loads_after(RESUME_WITHIN), "that is parked");
+    }
+
+    #[test]
+    fn a_parked_track_seeks_by_moving_where_it_starts() {
+        let state = snapshot("spotify:album:a", "spotify:track:t");
+        let mut parked = Resume::of(&state, 60_000).expect("it played");
+        parked.seek(-15_000, true);
+        assert_eq!(parked.position_ms, 45_000);
+        parked.seek(-90_000, true);
+        assert_eq!(parked.position_ms, 0, "not before the start");
+        parked.seek(30_000, false);
+        assert_eq!(parked.position_ms, 30_000);
     }
 
     #[test]
