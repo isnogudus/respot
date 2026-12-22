@@ -116,6 +116,8 @@ struct Inner {
     /// What played when the state was last seen; taken up again when the
     /// session is lost and comes back.
     resume: Mutex<Option<Resume>>,
+    /// The paused track of a device Spotify signed off; see parked_after.
+    parked: Mutex<Option<Resume>>,
 }
 
 /// What a play request of respot's started.
@@ -160,6 +162,24 @@ impl Resume {
         })
     }
 
+    /// The state of a device that holds it paused.
+    fn paused_snapshot(&self, volume: u16) -> Snapshot {
+        Snapshot {
+            active: true,
+            context_uri: self.context_uri.clone(),
+            current: Some(SnapshotTrack {
+                uri: self.track.clone(),
+                provider: "context".into(),
+            }),
+            paused: true,
+            position_ms: self.position_ms,
+            shuffle: self.shuffle,
+            repeat_context: self.repeat,
+            volume,
+            ..Default::default()
+        }
+    }
+
     /// Builds the request that starts it again, `waited` after it was seen.
     fn request(&self, started: &Started, waited: Duration) -> LoadRequest {
         // Music that played went on until the session was lost.
@@ -189,6 +209,24 @@ impl Resume {
     }
 }
 
+/// Returns the paused track to keep after the state went from `last` to
+/// `now`. Spotify signs a device off that stays paused for a while, and
+/// librespot then forgets what it held. The user did not end anything, so
+/// the track is kept, shown as paused and started again on the next play.
+/// A device that plays or holds something again has nothing parked.
+fn parked_after(last: &Snapshot, now: &Snapshot, parked: Option<Resume>) -> Option<Resume> {
+    if Resume::of(now, 0).is_some() {
+        return None;
+    }
+    if last.paused
+        && let Some(mut held) = Resume::of(last, last.position_ms)
+    {
+        held.playing = false;
+        return Some(held);
+    }
+    parked
+}
+
 impl Engine {
     /// Starts the player; it logs in and connects in the background.
     pub fn start(cfg: Config) -> std::io::Result<Arc<Self>> {
@@ -212,6 +250,7 @@ impl Engine {
             names: Mutex::new(HashMap::new()),
             started: Mutex::new(Started::default()),
             resume: Mutex::new(None),
+            parked: Mutex::new(None),
         });
         rt.spawn(run(inner.clone()));
         Ok(Arc::new(Self { rt, inner }))
@@ -287,12 +326,39 @@ impl Engine {
     // --- playback ---
 
     pub fn play_pause(&self) -> Result<()> {
+        if self.unpark()? {
+            return Ok(());
+        }
         let live = self.active()?;
         sent(live.spirc.play_pause())
     }
 
+    /// Starts the paused track of a signed-off device again, see
+    /// parked_after. It reports whether there was one.
+    fn unpark(&self) -> Result<bool> {
+        let live = self.inner.live().ok_or(ApiError::NoSession)?;
+        if Resume::of(&live.snapshot.borrow(), 0).is_some() {
+            return Ok(false);
+        }
+        let Some(mut parked) = self.inner.parked.lock().unwrap().take() else {
+            return Ok(false);
+        };
+        parked.playing = true;
+        let request = parked.request(&self.inner.started.lock().unwrap(), Duration::ZERO);
+        self.load(&live, request)?;
+        Ok(true)
+    }
+
     /// Pauses or goes on; nothing happens when it is so already.
     pub fn set_paused(&self, paused: bool) -> Result<()> {
+        if self.inner.shows_parked() {
+            // What is parked is paused already.
+            return if paused {
+                Ok(())
+            } else {
+                self.unpark().map(|_| ())
+            };
+        }
         let live = self.active()?;
         sent(if paused {
             live.spirc.pause()
@@ -536,8 +602,21 @@ impl Inner {
             .retain(|tx| tx.send(event.clone()).is_ok());
     }
 
+    /// Whether the track shown is the parked one of a signed-off device.
+    fn shows_parked(&self) -> bool {
+        self.live().is_some_and(|live| {
+            Resume::of(&live.snapshot.borrow(), 0).is_none()
+                && self.parked.lock().unwrap().is_some()
+        })
+    }
+
     fn status_of(&self, live: &Live) -> Status {
-        let snapshot = live.snapshot.borrow().clone();
+        let mut snapshot = live.snapshot.borrow().clone();
+        if Resume::of(&snapshot, 0).is_none()
+            && let Some(parked) = self.parked.lock().unwrap().as_ref()
+        {
+            snapshot = parked.paused_snapshot(snapshot.volume);
+        }
         let position = position_of(&snapshot, &live.session);
         let shown = |entry: Option<&SnapshotTrack>| {
             entry.map(|entry| {
@@ -788,6 +867,8 @@ async fn watch_state(inner: Arc<Inner>, session: Session, mut snapshot: watch::R
         // of what played.
         if !session.is_invalid() {
             *inner.resume.lock().unwrap() = Resume::of(&now, position_of(&now, &session));
+            let mut parked = inner.parked.lock().unwrap();
+            *parked = parked_after(&last, &now, parked.take());
         }
         let uris: Vec<String> = now
             .current
@@ -894,6 +975,47 @@ mod tests {
         );
         state.active = false;
         assert!(Resume::of(&state, 0).is_none(), "another device plays");
+    }
+
+    #[test]
+    fn a_paused_track_is_kept_when_the_device_is_signed_off() {
+        let mut paused = snapshot("spotify:album:a", "spotify:track:t");
+        paused.playing = false;
+        paused.paused = true;
+        paused.position_ms = 42_000;
+        // librespot stops, then forgets everything.
+        let mut stopped = paused.clone();
+        stopped.paused = false;
+        let gone = Snapshot::default();
+
+        let parked = parked_after(&paused, &stopped, None).expect("parked");
+        assert_eq!(
+            (parked.track.as_str(), parked.position_ms),
+            ("spotify:track:t", 42_000)
+        );
+        let parked = parked_after(&stopped, &gone, Some(parked)).expect("still parked");
+
+        // It is shown as paused, and play starts it where it stood.
+        let shown = parked.paused_snapshot(7);
+        assert!(shown.active && shown.paused && !shown.playing);
+        assert_eq!(shown.position_ms, 42_000);
+        let mut again = parked.clone();
+        again.playing = true;
+        let debug = format!("{:?}", again.request(&Started::Context, Duration::ZERO));
+        assert!(
+            debug.contains("spotify:album:a") && debug.contains("42000"),
+            "{debug}"
+        );
+
+        // Anything that plays again ends it.
+        let playing = snapshot("spotify:album:b", "spotify:track:u");
+        assert!(parked_after(&gone, &playing, Some(parked)).is_none());
+    }
+
+    #[test]
+    fn a_track_that_played_is_not_kept_when_another_device_takes_over() {
+        let playing = snapshot("spotify:album:a", "spotify:track:t");
+        assert!(parked_after(&playing, &Snapshot::default(), None).is_none());
     }
 
     #[test]
