@@ -83,16 +83,6 @@ impl NowPlaying {
             position_ms: track.position,
         }
     }
-
-    /// Whether the texts and the cover are the ones `other` shows.
-    fn same_track(&self, other: &Self) -> bool {
-        self.uri == other.uri
-            && self.title == other.title
-            && self.artist == other.artist
-            && self.album == other.album
-            && self.cover == other.cover
-            && self.duration_ms == other.duration_ms
-    }
 }
 
 /// What a control asks of the player.
@@ -106,8 +96,6 @@ enum Command {
     Previous,
     /// To a position, in milliseconds.
     SeekTo(i64),
-    /// By so many milliseconds.
-    SeekBy(i64),
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -122,7 +110,6 @@ impl Command {
             Self::Next => engine.next(),
             Self::Previous => engine.prev(),
             Self::SeekTo(ms) => engine.seek(ms, false),
-            Self::SeekBy(ms) => engine.seek(ms, true),
         };
         if let Err(e) = result {
             log::debug!("media control {self:?}: {e}");
@@ -131,183 +118,301 @@ impl Command {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unexpected_cfgs)] // the objc macros ask for cfgs of their own
 mod macos {
+    use std::ptr::NonNull;
     use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
-    use objc::runtime::{BOOL, Object, YES};
-    use objc::{class, msg_send, sel, sel_impl};
-    use souvlaki::{
-        MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
-        PlatformConfig, SeekDirection,
+    use block2::RcBlock;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::AnyObject;
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask, NSImage};
+    use objc2_foundation::{
+        NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNumber, NSSize, NSString,
+    };
+    use objc2_media_player::{
+        MPChangePlaybackPositionCommandEvent, MPMediaItemArtwork, MPMediaItemPropertyAlbumTitle,
+        MPMediaItemPropertyArtist, MPMediaItemPropertyArtwork, MPMediaItemPropertyPlaybackDuration,
+        MPMediaItemPropertyTitle, MPNowPlayingInfoCenter,
+        MPNowPlayingInfoPropertyElapsedPlaybackTime, MPNowPlayingInfoPropertyPlaybackRate,
+        MPNowPlayingPlaybackState, MPRemoteCommand, MPRemoteCommandCenter, MPRemoteCommandEvent,
+        MPRemoteCommandHandlerStatus,
     };
 
     use super::{Command, NowPlaying, State};
     use crate::engine::Engine;
 
-    /// How far the keys that seek without saying how far go.
-    const SEEK_STEP_MS: i64 = 10_000;
-    /// How long the event loop waits before it looks whether the UI is done.
+    /// How long the event loop waits for an event before it looks at what
+    /// there is to show and whether the UI is done.
     const POLL_SECONDS: f64 = 0.1;
-    /// NSApplicationActivationPolicyProhibited: no Dock icon, no menu bar.
-    const POLICY_PROHIBITED: isize = 2;
+    /// How long a cover may take to arrive.
+    const COVER_TIMEOUT: Duration = Duration::from_secs(10);
 
-    #[link(name = "AppKit", kind = "framework")]
-    unsafe extern "C" {
-        static NSDefaultRunLoopMode: *mut Object;
-    }
-
-    pub(super) fn command(event: MediaControlEvent) -> Option<Command> {
-        let signed = |direction: SeekDirection, ms: i64| match direction {
-            SeekDirection::Forward => ms,
-            SeekDirection::Backward => -ms,
-        };
-        Some(match event {
-            MediaControlEvent::Toggle => Command::Toggle,
-            MediaControlEvent::Play => Command::Play,
-            MediaControlEvent::Pause | MediaControlEvent::Stop => Command::Pause,
-            MediaControlEvent::Next => Command::Next,
-            MediaControlEvent::Previous => Command::Previous,
-            MediaControlEvent::SetPosition(MediaPosition(at)) => {
-                Command::SeekTo(at.as_millis() as i64)
-            }
-            MediaControlEvent::Seek(direction) => Command::SeekBy(signed(direction, SEEK_STEP_MS)),
-            MediaControlEvent::SeekBy(direction, by) => {
-                Command::SeekBy(signed(direction, by.as_millis() as i64))
-            }
-            _ => return None,
-        })
+    /// What the thread that follows the player hands to the main thread,
+    /// which alone talks to the system.
+    enum Update {
+        Show(NowPlaying),
+        /// The image at a cover's address.
+        Cover(String, Vec<u8>),
     }
 
     /// Serves the media controls on the calling thread, which has to be the
     /// main one, until `done`.
     pub(super) fn serve(engine: Arc<Engine>, done: impl Fn() -> bool) {
-        let config = PlatformConfig {
-            display_name: "respot",
-            dbus_name: "respot",
-            hwnd: None,
-        };
-        let mut controls = match MediaControls::new(config) {
-            Ok(controls) => controls,
-            Err(e) => {
-                log::warn!("no media controls: {e:?}");
-                wait(done);
-                return;
+        let Some(main) = MainThreadMarker::new() else {
+            log::warn!("no media controls: not on the main thread");
+            while !done() {
+                std::thread::sleep(Duration::from_secs_f64(POLL_SECONDS));
             }
+            return;
         };
-        let commands = engine.clone();
-        if let Err(e) = controls.attach(move |event| {
-            if let Some(command) = command(event) {
-                command.run(&commands);
-            }
-        }) {
-            log::warn!("no media keys: {e:?}");
-        }
-
-        let events = engine.events();
-        let shown = std::thread::Builder::new()
+        let (updates, shown) = channel();
+        let events = engine.clone();
+        let follower = std::thread::Builder::new()
             .name("respot-media".into())
-            .spawn(move || {
-                let mut last = NowPlaying::default();
-                while events.recv().is_ok() {
-                    // Events come in bursts; the state after the last one is
-                    // the one to show.
-                    while events.try_recv().is_ok() {}
-                    let status = engine.status().ok().flatten();
-                    let now = NowPlaying::of(status.as_ref());
-                    show(&mut controls, &last, &now);
-                    last = now;
-                }
-            });
-        if let Err(e) = shown {
+            .spawn(move || follow(&events, &updates));
+        if let Err(e) = follower {
             log::warn!("no Now Playing: {e}");
         }
 
-        // SAFETY: plain AppKit calls on the main thread, as AppKit wants.
-        unsafe { pump(done) }
-    }
+        add_commands(&engine);
+        let mut widget = Widget::new();
 
-    fn show(controls: &mut MediaControls, last: &NowPlaying, now: &NowPlaying) {
-        if now == last {
-            return;
-        }
-        if now.state != State::Stopped && !now.same_track(last) {
-            let _ = controls.set_metadata(MediaMetadata {
-                title: Some(&now.title),
-                artist: Some(&now.artist),
-                album: Some(&now.album),
-                cover_url: now.cover.as_deref(),
-                duration: Some(Duration::from_millis(now.duration_ms.max(0) as u64)),
+        let app = NSApplication::sharedApplication(main);
+        // A background agent: no Dock icon, no menu bar.
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        app.finishLaunching();
+        // Like -[NSApplication run], but looking at the updates and at
+        // `done` between events.
+        while !done() {
+            autoreleasepool(|_| {
+                let until = NSDate::dateWithTimeIntervalSinceNow(POLL_SECONDS);
+                // SAFETY: the mode is a constant of Foundation's.
+                let mode = unsafe { NSDefaultRunLoopMode };
+                let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::Any,
+                    Some(&until),
+                    mode,
+                    true,
+                );
+                if let Some(event) = event {
+                    app.sendEvent(&event);
+                }
+                widget.take(&shown);
             });
         }
-        let progress = Some(MediaPosition(Duration::from_millis(
-            now.position_ms.max(0) as u64
-        )));
-        let _ = controls.set_playback(match now.state {
-            State::Stopped => MediaPlayback::Stopped,
-            State::Playing => MediaPlayback::Playing { progress },
-            State::Paused => MediaPlayback::Paused { progress },
-        });
+        widget.clear();
     }
 
-    fn wait(done: impl Fn() -> bool) {
-        while !done() {
-            std::thread::sleep(Duration::from_secs_f64(POLL_SECONDS));
-        }
-    }
-
-    /// Runs the application's event loop like -[NSApplication run], but
-    /// looking at `done` between events.
-    unsafe fn pump(done: impl Fn() -> bool) {
-        unsafe {
-            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
-            let _: BOOL = msg_send![app, setActivationPolicy: POLICY_PROHIBITED];
-            let _: () = msg_send![app, finishLaunching];
-            while !done() {
-                let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
-                let until: *mut Object =
-                    msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: POLL_SECONDS];
-                let event: *mut Object = msg_send![app,
-                    nextEventMatchingMask: u64::MAX
-                    untilDate: until
-                    inMode: NSDefaultRunLoopMode
-                    dequeue: YES];
-                if !event.is_null() {
-                    let _: () = msg_send![app, sendEvent: event];
+    /// Tells the main thread what plays, whenever the player says something
+    /// changed, and fetches the covers.
+    fn follow(engine: &Engine, updates: &Sender<Update>) {
+        let events = engine.events();
+        let mut last = NowPlaying::default();
+        // The cover the widget has.
+        let mut cover: Option<String> = None;
+        while events.recv().is_ok() {
+            // Events come in bursts; the state after the last one is the one
+            // to show.
+            while events.try_recv().is_ok() {}
+            let now = NowPlaying::of(engine.status().ok().flatten().as_ref());
+            if now == last {
+                continue;
+            }
+            last = now.clone();
+            let stopped = now.state == State::Stopped;
+            let wanted = now.cover.clone();
+            if updates.send(Update::Show(now)).is_err() {
+                return;
+            }
+            // The widget drops its cover whenever another one is due, also
+            // for a track without one. A cover that failed to arrive is
+            // tried again with the next change.
+            if stopped || wanted == cover {
+                continue;
+            }
+            cover = None;
+            let Some(url) = wanted else { continue };
+            match fetch(&url) {
+                Ok(image) => {
+                    if updates.send(Update::Cover(url.clone(), image)).is_err() {
+                        return;
+                    }
+                    cover = Some(url);
                 }
-                let _: () = msg_send![pool, drain];
+                Err(e) => log::debug!("cover {url}: {e}"),
             }
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
+    fn fetch(url: &str) -> Result<Vec<u8>, ureq::Error> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(COVER_TIMEOUT))
+            .build()
+            .into();
+        agent.get(url).call()?.body_mut().read_to_vec()
+    }
 
-        #[test]
-        fn controls_map_to_commands() {
-            assert_eq!(command(MediaControlEvent::Toggle), Some(Command::Toggle));
-            assert_eq!(command(MediaControlEvent::Stop), Some(Command::Pause));
-            assert_eq!(
-                command(MediaControlEvent::SetPosition(MediaPosition(
-                    Duration::from_secs(90)
-                ))),
-                Some(Command::SeekTo(90_000))
-            );
-            assert_eq!(
-                command(MediaControlEvent::Seek(SeekDirection::Backward)),
-                Some(Command::SeekBy(-SEEK_STEP_MS))
-            );
-            assert_eq!(
-                command(MediaControlEvent::SeekBy(
-                    SeekDirection::Forward,
-                    Duration::from_secs(5)
-                )),
-                Some(Command::SeekBy(5_000))
-            );
-            assert_eq!(command(MediaControlEvent::Raise), None);
+    /// Has the controls of the system ask the player.
+    fn add_commands(engine: &Arc<Engine>) {
+        let add = |command: &MPRemoteCommand, asked: Command| {
+            let engine = engine.clone();
+            let handler = RcBlock::new(move |_event: NonNull<MPRemoteCommandEvent>| {
+                asked.run(&engine);
+                MPRemoteCommandHandlerStatus::Success
+            });
+            // SAFETY: plain calls on a command of the shared center; the
+            // center keeps the handler.
+            unsafe {
+                command.setEnabled(true);
+                command.addTargetWithHandler(&handler);
+            }
+        };
+        // SAFETY: the shared center and its commands live as long as the
+        // process.
+        unsafe {
+            let center = MPRemoteCommandCenter::sharedCommandCenter();
+            add(&center.togglePlayPauseCommand(), Command::Toggle);
+            add(&center.playCommand(), Command::Play);
+            add(&center.pauseCommand(), Command::Pause);
+            add(&center.stopCommand(), Command::Pause);
+            add(&center.nextTrackCommand(), Command::Next);
+            add(&center.previousTrackCommand(), Command::Previous);
+
+            let engine = engine.clone();
+            let handler = RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
+                // This command's events are of this class.
+                let seconds = event
+                    .cast::<MPChangePlaybackPositionCommandEvent>()
+                    .as_ref()
+                    .positionTime();
+                Command::SeekTo((seconds * 1000.0) as i64).run(&engine);
+                MPRemoteCommandHandlerStatus::Success
+            });
+            let seek = center.changePlaybackPositionCommand();
+            seek.setEnabled(true);
+            seek.addTargetWithHandler(&handler);
         }
+    }
+
+    /// The Now Playing widget. It lives on the main thread.
+    struct Widget {
+        center: Retained<MPNowPlayingInfoCenter>,
+        shown: NowPlaying,
+        /// The cover of `shown`, once it arrived.
+        artwork: Option<Retained<MPMediaItemArtwork>>,
+    }
+
+    impl Widget {
+        fn new() -> Self {
+            Self {
+                // SAFETY: the default center lives as long as the process.
+                center: unsafe { MPNowPlayingInfoCenter::defaultCenter() },
+                shown: NowPlaying::default(),
+                artwork: None,
+            }
+        }
+
+        /// Takes in what arrived since the last look.
+        fn take(&mut self, updates: &Receiver<Update>) {
+            while let Ok(update) = updates.try_recv() {
+                match update {
+                    Update::Show(now) => {
+                        // Stopping shows nothing but keeps the cover, for
+                        // when the same track goes on.
+                        if now.state != State::Stopped {
+                            if now.cover != self.shown.cover {
+                                self.artwork = None;
+                            }
+                            self.shown = now;
+                        } else {
+                            self.shown.state = State::Stopped;
+                        }
+                    }
+                    // A cover that arrives after the track changed belongs
+                    // to no one.
+                    Update::Cover(url, image) if self.shown.cover.as_ref() == Some(&url) => {
+                        self.artwork = artwork(&image);
+                    }
+                    Update::Cover(..) => continue,
+                }
+                self.show();
+            }
+        }
+
+        fn show(&self) {
+            let now = &self.shown;
+            if now.state == State::Stopped {
+                self.clear();
+                return;
+            }
+            let playing = now.state == State::Playing;
+            let seconds = |ms: i64| NSNumber::new_f64(ms.max(0) as f64 / 1000.0);
+            let title = NSString::from_str(&now.title);
+            let artist = NSString::from_str(&now.artist);
+            let album = NSString::from_str(&now.album);
+            let duration = seconds(now.duration_ms);
+            let position = seconds(now.position_ms);
+            let rate = NSNumber::new_f64(if playing { 1.0 } else { 0.0 });
+            // SAFETY: the keys are constants of the framework, and each has
+            // the kind of value the framework wants for it.
+            unsafe {
+                let mut keys: Vec<&NSString> = vec![
+                    MPMediaItemPropertyTitle,
+                    MPMediaItemPropertyArtist,
+                    MPMediaItemPropertyAlbumTitle,
+                    MPMediaItemPropertyPlaybackDuration,
+                    MPNowPlayingInfoPropertyElapsedPlaybackTime,
+                    MPNowPlayingInfoPropertyPlaybackRate,
+                ];
+                let mut values: Vec<&AnyObject> = vec![
+                    title.as_ref(),
+                    artist.as_ref(),
+                    album.as_ref(),
+                    duration.as_ref(),
+                    position.as_ref(),
+                    rate.as_ref(),
+                ];
+                if let Some(artwork) = &self.artwork {
+                    keys.push(MPMediaItemPropertyArtwork);
+                    values.push(artwork.as_ref());
+                }
+                let info = NSDictionary::from_slices(&keys, &values);
+                self.center.setNowPlayingInfo(Some(&info));
+                self.center.setPlaybackState(if playing {
+                    MPNowPlayingPlaybackState::Playing
+                } else {
+                    MPNowPlayingPlaybackState::Paused
+                });
+            }
+        }
+
+        fn clear(&self) {
+            // SAFETY: plain calls on the default center.
+            unsafe {
+                self.center.setNowPlayingInfo(None);
+                self.center
+                    .setPlaybackState(MPNowPlayingPlaybackState::Stopped);
+            }
+        }
+    }
+
+    /// Makes the widget's cover from an image file's bytes.
+    fn artwork(bytes: &[u8]) -> Option<Retained<MPMediaItemArtwork>> {
+        let data = NSData::with_bytes(bytes);
+        let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+        let size: NSSize = image.size();
+        let handler = RcBlock::new(move |_size: NSSize| NonNull::from(&*image));
+        // SAFETY: the handler returns the image it keeps alive itself.
+        Some(unsafe {
+            MPMediaItemArtwork::initWithBoundsSize_requestHandler(
+                MPMediaItemArtwork::alloc(),
+                size,
+                &handler,
+            )
+        })
     }
 }
 
@@ -357,15 +462,5 @@ mod tests {
             NowPlaying::default()
         );
         assert_eq!(NowPlaying::of(None), NowPlaying::default());
-    }
-
-    #[test]
-    fn a_new_position_is_not_a_new_track() {
-        let a = NowPlaying::of(Some(&status(false, false)));
-        let mut b = a.clone();
-        b.position_ms = 60_000;
-        b.state = State::Paused;
-        assert!(a.same_track(&b));
-        assert_ne!(a, b);
     }
 }
