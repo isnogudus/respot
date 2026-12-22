@@ -687,6 +687,44 @@ fn hearts_and_playing_mark_rendered() {
     );
 }
 
+/// The playing track carries its mark in every list that holds it, not only
+/// in the one it plays from.
+#[test]
+fn the_playing_track_is_marked_in_another_list() {
+    // Track 1 plays from TEST_CTX; Liked Songs holds it too.
+    let m = on_liked_songs(new_test_model());
+    assert_ne!(m.list_uri(), TEST_CTX);
+    let text = ansi::strip(&view(&m));
+    let marked: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains('▶') && line.contains(" — Band"))
+        .collect();
+    assert_eq!(marked.len(), 1, "one row is marked:\n{text}");
+    assert!(marked[0].contains("T1 — Band"), "{:?}", marked[0]);
+}
+
+/// A paused track's row says so: the play sign gives way to the pause sign.
+#[test]
+fn the_row_of_a_paused_track_carries_the_pause_sign() {
+    let mut m = new_test_model();
+    press(&mut m, &["c"]);
+    m.update(list(test_tracks(TEST_CTX, 10)));
+    let row_of = |m: &Model| {
+        let text = ansi::strip(&view(m));
+        text.lines()
+            .find(|line| line.contains(" 2 T1 — Band"))
+            .unwrap_or_else(|| panic!("row of track 1 missing:\n{text}"))
+            .to_string()
+    };
+    assert!(row_of(&m).contains('▶'), "{:?}", row_of(&m));
+
+    let mut paused = status_of(TEST_CTX, Some(1));
+    paused.paused = true;
+    m.update(Msg::Status(Ok(Some(paused))));
+    let row = row_of(&m);
+    assert!(row.contains('⏸') && !row.contains('▶'), "{row:?}");
+}
+
 #[test]
 fn context_name_falls_back_to_library() {
     let mut m = new_test_model();

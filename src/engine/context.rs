@@ -31,6 +31,16 @@ struct Listing {
     sweeping: bool,
     /// Why the last enumeration failed; handed out once.
     failed: Option<String>,
+    /// Counts the writes that changed the context.
+    changes: u64,
+}
+
+impl Listing {
+    /// Whether the context has to be read again: it was never read, a write
+    /// changed it, or the listing is old.
+    fn is_stale(&self) -> bool {
+        self.at.is_none_or(|at| at.elapsed() > LIST_TTL)
+    }
 }
 
 /// The listings asked for so far, by context uri.
@@ -44,7 +54,15 @@ impl Contexts {
     pub fn invalidate(&self, uri: &str) {
         if let Some(listing) = self.lists.lock().unwrap().get_mut(uri) {
             listing.at = None;
+            listing.changes += 1;
         }
+    }
+}
+
+impl Contexts {
+    fn changes(&self, uri: &str) -> u64 {
+        let lists = self.lists.lock().unwrap();
+        lists.get(uri).map_or(0, |listing| listing.changes)
     }
 }
 
@@ -55,13 +73,13 @@ impl Engine {
         let live = self.inner.live().ok_or(ApiError::NoSession)?;
         let inner = &self.inner;
 
-        let (uris, enumerate, sweep) = {
+        let (uris, enumerate, sweep, stale) = {
             let mut lists = inner.contexts.lists.lock().unwrap();
             let listing = lists.entry(uri.to_string()).or_default();
             if let Some(failed) = listing.failed.take() {
                 return Err(ApiError::Other(failed));
             }
-            let stale = listing.at.is_none_or(|at| at.elapsed() > LIST_TTL);
+            let stale = listing.is_stale();
             let enumerate = stale && !listing.enumerating;
             listing.enumerating |= enumerate;
             let complete = listing
@@ -70,7 +88,7 @@ impl Engine {
                 .is_some_and(|uris| inner.meta.known(uris) >= uris.len());
             let sweep = listing.uris.is_some() && !complete && !listing.sweeping;
             listing.sweeping |= sweep;
-            (listing.uris.clone(), enumerate, sweep)
+            (listing.uris.clone(), enumerate, sweep, stale)
         };
 
         if enumerate {
@@ -105,7 +123,11 @@ impl Engine {
             .collect();
         Ok(ContextTracks {
             uri: uri.to_string(),
-            ready: true,
+            // What is known of a context that is being read again is its
+            // old listing. Calling that ready would have the UI take it for
+            // the new one and stop asking: a track just added to Liked
+            // Songs would stay in a list filtered by them.
+            ready: !stale,
             length: uris.len(),
             cached: inner.meta.known(&uris),
             tracks,
@@ -115,6 +137,7 @@ impl Engine {
 
 /// Reads which tracks a context holds.
 async fn enumerate_job(inner: Arc<Inner>, session: Session, uri: String) {
+    let changes = inner.contexts.changes(&uri);
     let result = enumerate(&inner, &session, &uri).await;
     let sweep = {
         let mut lists = inner.contexts.lists.lock().unwrap();
@@ -123,7 +146,9 @@ async fn enumerate_job(inner: Arc<Inner>, session: Session, uri: String) {
         match result {
             Ok(uris) => {
                 listing.uris = Some(Arc::new(uris));
-                listing.at = Some(Instant::now());
+                // A write that came while the context was read may be
+                // missing from what was read: it stays stale.
+                listing.at = (listing.changes == changes).then(Instant::now);
                 let sweep = !listing.sweeping;
                 listing.sweeping = true;
                 sweep
@@ -293,8 +318,11 @@ mod tests {
         );
         contexts.invalidate("spotify:playlist:x");
         contexts.invalidate("spotify:playlist:unknown");
+        assert_eq!(contexts.changes("spotify:playlist:x"), 1);
         let lists = contexts.lists.lock().unwrap();
         assert!(lists["spotify:playlist:x"].at.is_none());
         assert!(lists["spotify:playlist:x"].uris.is_some());
+        // The UI must not take the old listing for the new one.
+        assert!(lists["spotify:playlist:x"].is_stale());
     }
 }

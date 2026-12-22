@@ -13,6 +13,14 @@ use crate::api::{self, ApiError};
 pub(super) const MAX_WIDTH: usize = 100;
 /// The message line plus the key line.
 const FOOTER_HEIGHT: usize = 2;
+/// What the player does with the track it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlayState {
+    Playing,
+    Paused,
+    Buffering,
+    Stopped,
+}
 
 pub(super) const GREEN: Color = Color::same(0x1DB954);
 const SUBTLE_COLOR: Color = Color::adaptive(0x9A9A9A, 0x5C5C5C);
@@ -162,15 +170,33 @@ impl Model {
         None
     }
 
-    fn title_with_heart(&self, st: &api::Status, t: &api::Track) -> String {
-        let icon = if st.buffering {
-            "…"
-        } else if st.stopped {
-            "■"
-        } else if st.paused {
-            "⏸"
-        } else {
-            "▶"
+    /// What the player does with the track it has.
+    pub(super) fn play_state(&self) -> PlayState {
+        match &self.status {
+            Some(st) if st.buffering => PlayState::Buffering,
+            Some(st) if st.stopped => PlayState::Stopped,
+            Some(st) if st.paused => PlayState::Paused,
+            Some(_) => PlayState::Playing,
+            None => PlayState::Stopped,
+        }
+    }
+
+    /// The mark in front of the playing track's row and of the row of the
+    /// context that plays: the pause sign while playback is paused.
+    fn play_mark(&self) -> String {
+        let sign = match self.play_state() {
+            PlayState::Paused => "⏸",
+            _ => "▶",
+        };
+        format!("{} ", ACCENT.render(sign))
+    }
+
+    fn title_with_heart(&self, t: &api::Track) -> String {
+        let icon = match self.play_state() {
+            PlayState::Buffering => "…",
+            PlayState::Stopped => "■",
+            PlayState::Paused => "⏸",
+            PlayState::Playing => "▶",
         };
         let mut title = format!("{} {}", ACCENT.render(icon), TITLE.render(&t.name));
         if self.is_liked(&t.uri) {
@@ -209,7 +235,7 @@ impl Model {
             artists += &SUBTLE.render(&format!(" · {album}"));
         }
         vec![
-            self.title_with_heart(st, t),
+            self.title_with_heart(t),
             artists,
             SUBTLE.render(&self.playing_from()),
             self.progress_line(t, w.saturating_sub(16).max(10)),
@@ -229,7 +255,7 @@ impl Model {
         };
         let mut title = format!(
             " {}{}",
-            self.title_with_heart(st, t),
+            self.title_with_heart(t),
             MUTED.render(&format!(" — {}", t.artist_names.join(", ")))
         );
         let album = album_line(t);
@@ -345,7 +371,6 @@ impl Model {
         let mut offset = p.offset;
         scroll_to(p.cursor, &mut offset, height);
         let (playing_ctx, playing_track) = (self.context_uri(), self.current_uri());
-        let lists_playing = self.list_uri() == playing_ctx || p.kind == PageKind::Search;
         let num_w = self.rows_of(p).len().to_string().len();
 
         // The play order can hold the playing track twice: only the entry
@@ -355,15 +380,13 @@ impl Model {
         let mut out = Vec::new();
         for (i, r) in rows.iter().enumerate().skip(offset).take(height) {
             let playing = match r.kind {
-                RowKind::Track => {
-                    r.uri == playing_track
-                        && lists_playing
-                        && order_at.is_none_or(|at| at == r.index)
-                }
+                // The playing track is marked wherever it is listed, also
+                // in a list it does not play from.
+                RowKind::Track => r.uri == playing_track && order_at.is_none_or(|at| at == r.index),
                 RowKind::Link => !r.uri.is_empty() && r.uri == playing_ctx,
             };
             let mark = if playing {
-                ACCENT.render("▶ ")
+                self.play_mark()
             } else {
                 "  ".to_string()
             };

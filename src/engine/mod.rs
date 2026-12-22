@@ -468,6 +468,13 @@ fn load_options(live: &Live, skip_to: &str) -> LoadRequestOptions {
     }
 }
 
+/// Returns the context to report for the one that plays. A list of tracks
+/// is none: the UI tells by the missing context that the list it started
+/// plays.
+fn shown_context(uri: &str) -> Option<String> {
+    (!uri.is_empty() && uri != TRACKS_CONTEXT_URI).then(|| uri.to_string())
+}
+
 fn steps_of(volume: u16) -> i64 {
     (i64::from(volume) * VOLUME_STEPS + MAX_VOLUME / 2) / MAX_VOLUME
 }
@@ -554,7 +561,7 @@ impl Inner {
             track.bitrate = Some(320);
             Arc::new(track)
         });
-        let context_uri = Some(snapshot.context_uri.clone()).filter(|u| playing && !u.is_empty());
+        let context_uri = shown_context(&snapshot.context_uri).filter(|_| playing);
         let context_name = context_uri
             .as_ref()
             .and_then(|uri| self.names.lock().unwrap().get(uri).cloned());
@@ -791,7 +798,10 @@ async fn watch_state(inner: Arc<Inner>, session: Session, mut snapshot: watch::R
         if let Err(e) = inner.meta.fetch_all(&session, &uris).await {
             log::warn!("{e}");
         }
-        if !now.context_uri.is_empty() && now.context_uri != last.context_uri {
+        if !now.context_uri.is_empty()
+            && now.context_uri != TRACKS_CONTEXT_URI
+            && now.context_uri != last.context_uri
+        {
             let inner = inner.clone();
             let session = session.clone();
             let uri = now.context_uri.clone();
@@ -838,6 +848,16 @@ fn device_id(config_dir: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_tracks_is_reported_without_a_context() {
+        assert_eq!(shown_context(TRACKS_CONTEXT_URI), None);
+        assert_eq!(shown_context(""), None);
+        assert_eq!(
+            shown_context("spotify:album:a").as_deref(),
+            Some("spotify:album:a")
+        );
+    }
 
     #[test]
     fn volume_steps_round_trip() {
