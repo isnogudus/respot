@@ -159,6 +159,16 @@ func (m Model) playIcon() string {
 	return "▶"
 }
 
+// playMark is the mark in front of the playing track's row and of the row of
+// the context that plays: the pause sign while playback is paused.
+func (m Model) playMark() string {
+	sign := "▶"
+	if m.status != nil && m.status.Paused && !m.status.Buffering && !m.status.Stopped {
+		sign = "⏸"
+	}
+	return accentStyle.Render(sign + " ")
+}
+
 func (m Model) titleWithHeart() string {
 	t := m.status.Track
 	title := accentStyle.Render(m.playIcon()) + " " + titleStyle.Render(t.Name)
@@ -328,15 +338,22 @@ func (m Model) renderPage(w int) []string {
 	scrollTo(p.cursor, &p.offset, height)
 	playingCtx, playingTrack := m.contextURI(), m.currentURI()
 	numW := len(fmt.Sprint(len(m.rowsOf(m.page()))))
+	orderAt := -1
+	if m.showsOrder() {
+		orderAt = m.orderPosition()
+	}
 
 	var out []string
 	for i := p.offset; i < len(rows) && i < p.offset+height; i++ {
 		r := rows[i]
 		mark := "  "
-		playing := (r.kind == rowTrack && r.uri == playingTrack && (m.listURI() == playingCtx || p.kind == pageSearch)) ||
+		// The playing track is marked wherever it is listed, also in a list
+		// it does not play from. The play order can hold it twice: there
+		// only the entry that plays is marked.
+		playing := (r.kind == rowTrack && r.uri == playingTrack && (orderAt < 0 || orderAt == r.index)) ||
 			(r.kind == rowLink && r.uri != "" && r.uri == playingCtx)
 		if playing {
-			mark = accentStyle.Render("▶ ")
+			mark = m.playMark()
 		}
 
 		var lead, info string

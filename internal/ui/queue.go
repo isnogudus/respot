@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"slices"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -35,7 +36,67 @@ func (m Model) applyQueue(msg queueMsg) (tea.Model, tea.Cmd) {
 	case msg.err == nil:
 		m.queue = msg.q
 	}
-	return m, nil
+	if !m.showsOrder() {
+		return m, nil
+	}
+	m.clampCursor()
+	m.followCursor(false)
+	return m, m.fetchLiked()
+}
+
+// showsOrder reports whether the top page lists the daemon's play order: Now
+// playing does while nothing plays from a context, as a list of tracks
+// started elsewhere, which only the daemon knows.
+func (m Model) showsOrder() bool {
+	return m.page().nowPlaying() && m.contextURI() == ""
+}
+
+// orderRows lists the play order as the daemon last gave it: the tracks
+// played, the playing one and those to come.
+func (m Model) orderRows() []row {
+	q := m.queue
+	if q == nil {
+		return nil
+	}
+	entries := slices.Clone(q.Prev)
+	if q.Current != nil {
+		entries = append(entries, *q.Current)
+	}
+	entries = append(entries, q.Next...)
+	rows := make([]row, len(entries))
+	for i, e := range entries {
+		it := &api.ContextTrackItem{URI: e.URI, Track: e.Track}
+		rows[i] = row{kind: rowTrack, label: trackTitle(*it), uri: it.URI, track: it, index: i}
+	}
+	return rows
+}
+
+// orderPosition is where the playing track sits in the play order.
+func (m Model) orderPosition() int {
+	if m.queue == nil {
+		return 0
+	}
+	return len(m.queue.Prev)
+}
+
+// playOrderRow plays the play order again from r on. The daemon takes no
+// jump within what it plays, so it is given the listed tracks as a list of
+// their own.
+func (m Model) playOrderRow(r row) (tea.Model, tea.Cmd) {
+	uris := addableURIs(m.rowsOf(m.page()))
+	if !isAddable(r.uri) || len(uris) == 0 {
+		m.setErr(errors.New("this entry cannot be played from here"))
+		return m, nil
+	}
+	m.followURI, m.navigated = r.uri, false
+	c, skipTo := m.client, r.uri
+	return m, m.action(func(ctx context.Context) error {
+		err := c.PlayList(ctx, uris, skipTo)
+		if errors.Is(err, api.ErrPlayListUnavailable) {
+			return errors.New("the daemon cannot play from a track of the play order")
+		}
+		return err
+	})
 }
 
 // syncQueue asks for the play order again when the playing track is not the

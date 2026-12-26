@@ -88,7 +88,8 @@ func (m Model) applyList(msg listMsg) (tea.Model, tea.Cmd) {
 // track.
 func (m *Model) followCursor(force bool) {
 	p := m.page()
-	if p.kind != pageTracks || p.filter != "" || m.listURI() == "" || m.listURI() != m.contextURI() {
+	showsOrder := m.showsOrder()
+	if p.kind != pageTracks || p.filter != "" || (m.listURI() == "" && !showsOrder) || m.listURI() != m.contextURI() {
 		return
 	}
 	// A held track is the one on its way out while the next loads: following
@@ -108,13 +109,17 @@ func (m *Model) followCursor(force bool) {
 		return
 	}
 	cur := m.currentURI()
-	for i, r := range rows {
-		if r.uri == cur {
-			p.cursor, m.followURI = i, cur
-			centerOn(i, &p.offset, m.listHeight())
-			return
-		}
+	at := slices.IndexFunc(rows, func(r row) bool { return r.uri == cur })
+	// The play order can hold a track twice: there the playing one is the
+	// entry after those played.
+	if i := m.orderPosition(); showsOrder && i < len(rows) && rows[i].uri == cur {
+		at = i
 	}
+	if at < 0 {
+		return
+	}
+	p.cursor, m.followURI = at, cur
+	centerOn(at, &p.offset, m.listHeight())
 }
 
 // listChanged marks the listing of uri as changed by a write: it is loaded

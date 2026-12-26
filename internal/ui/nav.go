@@ -100,6 +100,9 @@ func (m Model) rowsOf(p *page) []row {
 	case pageArtists:
 		return m.artistRows()
 	case pageTracks:
+		if p.nowPlaying() && m.contextURI() == "" {
+			return m.orderRows()
+		}
 		rows, _ := m.applySets(p, m.trackRowsAll())
 		return rows
 	case pageSearch:
@@ -345,6 +348,8 @@ func (m Model) playRow(r row) (tea.Model, tea.Cmd) {
 		return m, m.action(func(ctx context.Context) error { return m.client.Play(ctx, uri, "") })
 	case r.kind == rowTrack && len(m.page().sets) > 0:
 		return m.playSetRow(r)
+	case r.kind == rowTrack && m.showsOrder():
+		return m.playOrderRow(r)
 	case r.kind == rowTrack:
 		ctxURI, trackURI := m.listURI(), r.uri
 		m.followURI, m.navigated = trackURI, false // follow the track we start
