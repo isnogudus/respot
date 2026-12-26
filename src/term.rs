@@ -187,6 +187,10 @@ pub fn run(mut model: Model, events: Client) -> io::Result<()> {
 
     let default_panic = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // The player catches and reports what goes wrong in there.
+        if crate::engine::output::opening() {
+            return;
+        }
         Screen::restore();
         default_panic(info);
     }));

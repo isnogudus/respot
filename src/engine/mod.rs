@@ -5,6 +5,7 @@ mod context;
 mod library;
 mod login;
 mod meta;
+pub mod output;
 mod search;
 mod wire;
 
@@ -801,11 +802,23 @@ async fn connect(inner: &Arc<Inner>) -> std::result::Result<impl Future<Output =
         bitrate: Bitrate::Bitrate320,
         ..Default::default()
     };
+    let output_inner = inner.clone();
     let player = Player::new(
         player_config,
         session.clone(),
         mixer.get_soft_volume(),
-        move || backend(None, AudioFormat::default()),
+        move || {
+            Box::new(output::Output::new(
+                move || backend(None, AudioFormat::default()),
+                move |why: &str| {
+                    log::error!("no audio output: {why}");
+                    output_inner.emit(
+                        "playback_error",
+                        json!({ "kind": "output", "stage": "play", "message": why }),
+                    );
+                },
+            ))
+        },
     );
     let connect_config = ConnectConfig {
         name: cfg.device_name.clone(),

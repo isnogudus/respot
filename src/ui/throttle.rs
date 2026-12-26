@@ -67,7 +67,9 @@ impl Model {
         let Ok(pe) = PlaybackError::deserialize(data) else {
             return;
         };
-        if pe.kind == "rate_limited" {
+        if pe.kind == "output" {
+            self.set_err(format!("No audio output: {}", pe.message));
+        } else if pe.kind == "rate_limited" {
             self.set_err(ShownError::Throttled {
                 refusals: self.key_refusals,
                 limited: true,
